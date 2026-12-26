@@ -201,23 +201,27 @@ jobs:
 
           section_keys = sorted(grouped.keys(), key=lambda s: (1, s) if s == "未分类" else (0, s))
 
-          out_lines = [
-              "# 微信公众号文章归档库",
-              "",
-              "本项目通过 GitHub Actions 自动抓取并转换微信文章为 Markdown，方便 AI 阅读。",
-              "",
-              "## 文章列表",
-          ]
-          for section in section_keys:
-              out_lines.append("")
-              out_lines.append(f"### {section}")
-              for disp_date, title, rel_path in grouped[section]:
-                  # 去掉尖括号并做 URL 编码，兼容 GitHub 仓库浏览与 GitHub Pages (jekyll-relative-links) 自动转 .html
-                  # 使用 · 替代 |，避免 Kramdown 将列表项解析为表格
-                  link_path = quote(rel_path, safe="/")
-                  out_lines.append(f"- **{disp_date}** · [{title}]({link_path})")
+          def render_index(ext: str) -> str:
+              out_lines = [
+                  "# 微信公众号文章归档库",
+                  "",
+                  "本项目通过 GitHub Actions 自动抓取并转换微信文章为 Markdown，方便 AI 阅读。",
+                  "",
+                  "## 文章列表",
+              ]
+              for section in section_keys:
+                  out_lines.append("")
+                  out_lines.append(f"### {section}")
+                  for disp_date, title, rel_path in grouped[section]:
+                      target_path = rel_path[:-3] + ext if rel_path.endswith(".md") else rel_path
+                      link_path = quote(target_path, safe="/")
+                      out_lines.append(f"- **{disp_date}** · [{title}]({link_path})")
+              return "\n".join(out_lines) + "\n"
 
-          Path("README.md").write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+          # README.md 保留 .md 链接供 GitHub 仓库直接浏览
+          Path("README.md").write_text(render_index(".md"), encoding="utf-8")
+          # index.md 使用 .html 链接供 GitHub Pages 首页直接访问（规避 jekyll-relative-links 0.6.1 不解码 %XX 导致不改写后缀的问题）
+          Path("index.md").write_text(render_index(".html"), encoding="utf-8")
           EOF
           echo ">>> 索引更新完成。当前 README.md 内容预览："
           cat README.md
@@ -226,9 +230,9 @@ jobs:
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "Archive: New WeChat article"
-          # 捕获 articles 目录下的所有新增文件（含 Markdown 和图片文件夹）及根目录 README.md
+          # 捕获 articles 目录下的所有新增文件（含 Markdown 和图片文件夹）、README.md 与 index.md
           # 注意：git-auto-commit-action@v5 使用 read -r -a 解析 file_pattern，多行写法会丢弃换行后的路径
-          file_pattern: 'articles/ README.md'
+          file_pattern: 'articles/ README.md index.md'
           skip_dirty_check: false
           # 显式指定当前分支，防止因环境切换导致 HEAD 分离
           branch: ${{ github.head_ref || github.ref_name }}
