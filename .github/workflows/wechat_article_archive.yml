@@ -115,30 +115,88 @@ jobs:
             fi
           done
 
-          # 2. 重新生成或更新索引 README.md
+          # 2. 重新生成或更新索引 README.md（按发布时间升序排列，按年月分组，仅展示 YYYY-MM-DD）
           echo ">>> 正在更新 README.md 索引..."
-          echo "# 微信公众号文章归档库" > README.md
-          echo -e "\n本项目通过 GitHub Actions 自动抓取并转换微信文章为 Markdown，方便 AI 阅读。\n" >> README.md
-          echo "## 文章列表" >> README.md
-          
-          # 查找所有文章并生成超链接列表
-          # 使用 find 找到所有 md 文件并按名称排序
-          find articles -type f -name "*.md" | sort -r | while read -r file; do
-            echo ">>> 正在为索引处理文件: $file"
+          python3 - <<'EOF'
+          import re
+          from collections import defaultdict
+          from pathlib import Path
 
-            # 强力提取标题：不区分大小写，去掉 title: 前缀，去掉首尾空格和引号
-            DISP_TITLE=$(grep -i "^title: " "$file" | head -n 1 | sed -E 's/^[Tt]itle:[[:space:]]*//;s/^["]//;s/["]$//' || true)
-            # 强力提取日期：不区分大小写
-            DISP_DATE=$(grep -i "^date: " "$file" | head -n 1 | sed -E 's/^[Dd]ate:[[:space:]]*//;s/^["]//;s/["]$//' || true)
+          articles_dir = Path("articles")
+          date_re = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[ T]+(\d{2}:\d{2})(?::(\d{2}))?)?")
 
-            # 终极兜底：如果还是没提取到标题，就使用文件名
-            if [ -z "$DISP_TITLE" ]; then
-              DISP_TITLE=$(basename "$file" .md)
-            fi
+          def strip_quotes(val: str) -> str:
+              val = val.strip()
+              if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                  return val[1:-1].strip()
+              return val
 
-            # 写入 README 索引行
-            echo "- **${DISP_DATE:-未分类}** | [${DISP_TITLE}](<${file}>)" >> README.md
-          done
+          def extract_meta(md_path: Path):
+              text = md_path.read_text(encoding="utf-8")
+              lines = text.splitlines()
+              meta_lines = []
+              if lines and lines[0].strip() == "---":
+                  for line in lines[1:]:
+                      if line.strip() == "---":
+                          break
+                      meta_lines.append(line)
+
+              title = ""
+              raw_date = ""
+              for line in meta_lines:
+                  if not title and re.match(r"^title:\s*", line, re.IGNORECASE):
+                      title = strip_quotes(re.sub(r"^title:\s*", "", line, count=1, flags=re.IGNORECASE))
+                  elif not raw_date and re.match(r"^date:\s*", line, re.IGNORECASE):
+                      raw_date = strip_quotes(re.sub(r"^date:\s*", "", line, count=1, flags=re.IGNORECASE))
+
+              if not title:
+                  title = md_path.stem
+              return title, raw_date
+
+          entries = []
+          for md_path in articles_dir.rglob("*.md"):
+              if not md_path.is_file():
+                  continue
+              rel_path = md_path.as_posix()
+              print(f">>> 正在为索引处理文件: {rel_path}")
+              title, raw_date = extract_meta(md_path)
+              m = date_re.match(raw_date)
+              if m:
+                  day = m.group(1)
+                  hhmm = m.group(2) or "00:00"
+                  ss = m.group(3) or "00"
+                  section = day[:7]
+                  disp_date = day
+                  sort_key = (0, day, hhmm, ss, rel_path)
+              else:
+                  section = "未分类"
+                  disp_date = raw_date or "未分类"
+                  sort_key = (1, raw_date, "", "", rel_path)
+              entries.append((sort_key, section, disp_date, title, rel_path))
+
+          entries.sort(key=lambda item: item[0])
+
+          grouped = defaultdict(list)
+          for _, section, disp_date, title, rel_path in entries:
+              grouped[section].append((disp_date, title, rel_path))
+
+          section_keys = sorted(grouped.keys(), key=lambda s: (1, s) if s == "未分类" else (0, s))
+
+          out_lines = [
+              "# 微信公众号文章归档库",
+              "",
+              "本项目通过 GitHub Actions 自动抓取并转换微信文章为 Markdown，方便 AI 阅读。",
+              "",
+              "## 文章列表",
+          ]
+          for section in section_keys:
+              out_lines.append("")
+              out_lines.append(f"### {section}")
+              for disp_date, title, rel_path in grouped[section]:
+                  out_lines.append(f"- **{disp_date}** | [{title}](<{rel_path}>)")
+
+          Path("README.md").write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+          EOF
           echo ">>> 索引更新完成。当前 README.md 内容预览："
           cat README.md
 
