@@ -83,6 +83,24 @@ jobs:
           mkdir -p articles
           ls -R articles/
 
+          # 0. 将 articles 下目录与文件名中的半角括号替换为全角括号，避免 GitHub Pages (Kramdown) 解析图片路径失败
+          python3 - <<'EOF'
+          import os
+          from pathlib import Path
+
+          root = Path("articles")
+          for current_root, dirs, files in os.walk(root, topdown=False):
+              base = Path(current_root)
+              for name in files + dirs:
+                  new_name = name.replace("(", "（").replace(")", "）")
+                  if new_name != name:
+                      src = base / name
+                      dst = base / new_name
+                      if not dst.exists():
+                          print(f">>> 规范化路径括号: {src} -> {dst}")
+                          src.rename(dst)
+          EOF
+
           # 1. 遍历 articles 目录下的所有 .md 文件进行 YAML 处理
           # 使用 find 找到所有 md 文件，并使用 while read 处理带空格的文件名
           find articles -type f -name "*.md" | while read -r file; do
@@ -121,6 +139,7 @@ jobs:
           import re
           from collections import defaultdict
           from pathlib import Path
+          from urllib.parse import quote
 
           articles_dir = Path("articles")
           date_re = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[ T]+(\d{2}:\d{2})(?::(\d{2}))?)?")
@@ -193,7 +212,10 @@ jobs:
               out_lines.append("")
               out_lines.append(f"### {section}")
               for disp_date, title, rel_path in grouped[section]:
-                  out_lines.append(f"- **{disp_date}** | [{title}](<{rel_path}>)")
+                  # 去掉尖括号并做 URL 编码，兼容 GitHub 仓库浏览与 GitHub Pages (jekyll-relative-links) 自动转 .html
+                  # 使用 · 替代 |，避免 Kramdown 将列表项解析为表格
+                  link_path = quote(rel_path, safe="/")
+                  out_lines.append(f"- **{disp_date}** · [{title}]({link_path})")
 
           Path("README.md").write_text("\n".join(out_lines) + "\n", encoding="utf-8")
           EOF
