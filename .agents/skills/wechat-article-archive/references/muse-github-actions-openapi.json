@@ -1,0 +1,190 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "WeChat Article Archive (GitHub Actions)",
+    "version": "1.0.0",
+    "description": "Minimal OpenAPI wrapper for triggering w4lk3r/wechat-article-archive GitHub Actions workflow and checking run status. Authenticate with a fine-grained GitHub PAT having Actions: Read and write permission on w4lk3r/wechat-article-archive."
+  },
+  "servers": [
+    {
+      "url": "https://api.github.com"
+    }
+  ],
+  "security": [
+    {
+      "githubBearer": []
+    }
+  ],
+  "paths": {
+    "/repos/w4lk3r/wechat-article-archive/actions/workflows/wechat_article_archive.yml/dispatches": {
+      "post": {
+        "operationId": "dispatchWechatArchive",
+        "summary": "Archive a WeChat article URL via GitHub Actions",
+        "parameters": [
+          {
+            "name": "Accept",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "application/vnd.github+json"
+            }
+          },
+          {
+            "name": "X-GitHub-Api-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "2022-11-28"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["ref", "inputs"],
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "default": "main",
+                    "description": "Git branch to run the workflow on"
+                  },
+                  "inputs": {
+                    "type": "object",
+                    "required": ["article_url"],
+                    "properties": {
+                      "article_url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "WeChat official account article URL (https://mp.weixin.qq.com/s/...)"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Workflow dispatch accepted"
+          },
+          "401": {
+            "description": "Missing or invalid GitHub token"
+          },
+          "403": {
+            "description": "Token lacks Actions write permission"
+          },
+          "422": {
+            "description": "Invalid ref or workflow inputs"
+          }
+        }
+      }
+    },
+    "/repos/w4lk3r/wechat-article-archive/actions/workflows/wechat_article_archive.yml/runs": {
+      "get": {
+        "operationId": "listWechatArchiveRuns",
+        "summary": "List recent WeChat Article Archive workflow runs",
+        "parameters": [
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "main"
+            }
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "workflow_dispatch"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 5
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workflow runs returned"
+          }
+        }
+      }
+    },
+    "/repos/w4lk3r/wechat-article-archive/commits": {
+      "get": {
+        "operationId": "listArchiveCommits",
+        "summary": "List recent commits to locate the newly archived article",
+        "parameters": [
+          {
+            "name": "sha",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "main"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 5
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Commits returned"
+          }
+        }
+      }
+    },
+    "/repos/w4lk3r/wechat-article-archive/commits/{ref}": {
+      "get": {
+        "operationId": "getArchiveCommit",
+        "summary": "Get files changed in a specific commit",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Commit details returned"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "githubBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Fine-grained GitHub Personal Access Token with Actions: Read and write on w4lk3r/wechat-article-archive"
+      }
+    }
+  }
+}
