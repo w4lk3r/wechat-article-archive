@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "WeChat Article Archive (GitHub Actions)",
-    "version": "1.0.0",
-    "description": "Minimal OpenAPI wrapper for triggering w4lk3r/wechat-article-archive GitHub Actions workflow and checking run status. Authenticate with a fine-grained GitHub PAT having Actions: Read and write permission on w4lk3r/wechat-article-archive."
+    "version": "1.1.0",
+    "description": "Minimal OpenAPI wrapper for triggering the w4lk3r/wechat-article-archive GitHub Actions workflow and checking run/Pages status. Note: w4lk3r/wechat-article-archive is a PUBLIC repository — only dispatch when the user explicitly requests public archiving, and archive one article at a time. Authenticate with a fine-grained GitHub PAT having Actions: Read and write permission on w4lk3r/wechat-article-archive."
   },
   "servers": [
     {
@@ -19,7 +19,7 @@
     "/repos/w4lk3r/wechat-article-archive/actions/workflows/wechat_article_archive.yml/dispatches": {
       "post": {
         "operationId": "dispatchWechatArchive",
-        "summary": "Archive a WeChat article URL via GitHub Actions",
+        "summary": "Publicly archive a WeChat article URL via GitHub Actions (explicit write only)",
         "parameters": [
           {
             "name": "Accept",
@@ -50,6 +50,7 @@
                 "properties": {
                   "ref": {
                     "type": "string",
+                    "enum": ["main"],
                     "default": "main",
                     "description": "Git branch to run the workflow on"
                   },
@@ -60,7 +61,8 @@
                       "article_url": {
                         "type": "string",
                         "format": "uri",
-                        "description": "WeChat official account article URL (https://mp.weixin.qq.com/s/...)"
+                        "pattern": "^https://mp\\.weixin\\.qq\\.com/s(?:/[A-Za-z0-9_-]+(?:\\?[A-Za-z0-9_=&.%+-]+)?|\\?[A-Za-z0-9_=&.%+-]+)(?:#[A-Za-z0-9_.-]+)?$",
+                        "description": "HTTPS WeChat official account article URL (https://mp.weixin.qq.com/s/<id> or https://mp.weixin.qq.com/s?...)"
                       }
                     }
                   }
@@ -121,6 +123,36 @@
         "responses": {
           "200": {
             "description": "Workflow runs returned"
+          }
+        }
+      }
+    },
+    "/repos/w4lk3r/wechat-article-archive/actions/runs": {
+      "get": {
+        "operationId": "listRepoRunsByHeadSha",
+        "summary": "List workflow runs (including pages build and deployment) for a specific commit SHA",
+        "parameters": [
+          {
+            "name": "head_sha",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 5
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching workflow runs returned"
           }
         }
       }

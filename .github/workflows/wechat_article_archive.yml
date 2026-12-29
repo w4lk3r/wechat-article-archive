@@ -12,66 +12,61 @@ on:
 permissions:
   contents: write
 
+# 串行执行归档任务，避免并发触发导致提交冲突或文章匹配错位
+concurrency:
+  group: wechat-article-archive-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   convert_and_archive:
     runs-on: ubuntu-latest
-    
+
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Validate Article URL
+        env:
+          ARTICLE_URL: ${{ inputs.article_url }}
+        run: |
+          python3 scripts/process_archive.py --validate-url
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
-          version: "latest"
+          version: "0.14.0"
           enable-cache: true # 开启 uv 自身的依赖缓存
+          cache-dependency-glob: "requirements-archive.txt"
 
-      # 缓存 Camoufox 浏览器内核，避免每次运行都耗时下载（约节省 1-2 分钟）
-      - name: Cache Camoufox Browser
-        id: cache-camoufox
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/camoufox
-          # 根据 OS 环境生成缓存 Key，若需强制刷新可修改此处的版本后缀
-          key: ${{ runner.os }}-camoufox-v1
-          restore-keys: |
-            ${{ runner.os }}-camoufox-
-
-      - name: Install dependencies and Browser
+      - name: Install dependencies
         run: |
           # 创建虚拟环境以绕过 Ubuntu 24.04+ 对系统 Python 的 PEP 668 限制
           uv venv
-          
-          # 在虚拟环境中安装转换工具及 Playwright 依赖
-          uv pip install wechat-article-to-markdown playwright
-          
-          # 仅在缓存未命中时下载 Chromium 浏览器
-          if [ "${{ steps.cache-camoufox.outputs.cache-hit }}" != 'true' ]; then
-            echo "Cache miss: Installing Camoufox browser..."
-            uv run python -m playwright install chromium
-          else
-            echo "Cache hit: Skipping browser download."
-          fi
+
+          # 使用锁定版本安装转换工具（wechat-article-to-markdown 运行时由 camoufox/camoucat 自动管理浏览器内核，无需额外安装 Chromium）
+          uv pip install -r requirements-archive.txt
 
       - name: Convert Article
+        env:
+          ARTICLE_URL: ${{ inputs.article_url }}
         run: |
           # 1. 确保输出根目录存在
           mkdir -p articles
-          
-          # 执行转换：使用 ${{ github.workspace }} 绝对路径强制纠偏，防止文件落在虚拟环境目录内
+
+          # 通过环境变量传参，避免 GitHub Actions 表达式直接插入 Shell 造成注入风险
           # 工具会自动处理图片本地化，并存放在 articles/文章标题/images 目录下
-          uv run wechat-article-to-markdown "${{ github.event.inputs.article_url }}" \
-            --output "${{ github.workspace }}/articles"
+          uv run wechat-article-to-markdown "$ARTICLE_URL" \
+            --output "$GITHUB_WORKSPACE/articles"
 
       - name: Move Results (The "Rescue" Step)
         run: |
           # 2. 暴力纠偏：从工具默认的 site-packages/output 目录中把所有东西搬出来
           # 我们使用通配符 python* 兼容未来可能变化的 Python 版本
-          OUTPUT_PATH=$(find .venv/lib/python*/site-packages/ -name "output" -type d | head -n 1)
-          
-          if [ -d "$OUTPUT_PATH" ] && [ "$(ls -A $OUTPUT_PATH)" ]; then
+          OUTPUT_PATH=$(find .venv/lib/python*/site-packages/ -name "output" -type d | head -n 1 || true)
+
+          if [ -n "$OUTPUT_PATH" ] && [ -d "$OUTPUT_PATH" ] && [ "$(ls -A "$OUTPUT_PATH")" ]; then
             echo "发现隐藏在 $OUTPUT_PATH 的文件，正在搬运..."
-            cp -r $OUTPUT_PATH/* ${{ github.workspace }}/articles/
+            cp -r "$OUTPUT_PATH"/. "$GITHUB_WORKSPACE/articles/"
             echo "搬运完成！"
           else
             echo "未在默认路径发现文件，可能工具已正确保存或路径异常。"
@@ -79,155 +74,11 @@ jobs:
 
       - name: Process Metadata and Update Index
         run: |
-          echo ">>> 正在处理元数据。检查 articles 目录..."
-          mkdir -p articles
-          ls -R articles/
-
-          # 0. 将 articles 下目录与文件名中的半角括号替换为全角括号，避免 GitHub Pages (Kramdown) 解析图片路径失败
-          python3 - <<'EOF'
-          import os
-          from pathlib import Path
-
-          root = Path("articles")
-          for current_root, dirs, files in os.walk(root, topdown=False):
-              base = Path(current_root)
-              for name in files + dirs:
-                  new_name = name.replace("(", "（").replace(")", "）")
-                  if new_name != name:
-                      src = base / name
-                      dst = base / new_name
-                      if not dst.exists():
-                          print(f">>> 规范化路径括号: {src} -> {dst}")
-                          src.rename(dst)
-          EOF
-
-          # 1. 遍历 articles 目录下的所有 .md 文件进行 YAML 处理
-          # 使用 find 找到所有 md 文件，并使用 while read 处理带空格的文件名
-          find articles -type f -name "*.md" | while read -r file; do
-            echo ">>> 正在处理文件: $file"
-
-            # 检查文件开头是否已有 YAML Front Matter（以 --- 开头），避免与正文中的水平线混淆
-            FIRST_LINE=$(head -n 1 "$file")
-            if [ "$FIRST_LINE" != "---" ]; then
-              echo ">>> 正在为 $file 注入 YAML Front Matter..."
-
-              # 从文件内容中提取元数据，增加 || true 防止 grep 失败导致脚本退出
-              TITLE=$(grep "^# " "$file" | head -n 1 | sed 's/^# //' || true)
-              AUTHOR=$(grep "> 公众号:" "$file" | sed 's/> 公众号: //' || true)
-              DATE=$(grep "> 发布时间:" "$file" | sed 's/> 发布时间: //' || true)
-              SOURCE=$(grep "> 原文链接:" "$file" | sed 's/> 原文链接: //' || true)
-          
-              # 如果标题为空，则使用文件名作为兜底
-              if [ -z "$TITLE" ]; then
-                TITLE=$(basename "$file" .md)
-              fi
-
-              # 使用 printf 安全生成临时文件
-              printf -- "---\ntitle: \"%s\"\nauthor: \"%s\"\ndate: \"%s\"\nsource: \"%s\"\n---\n\n" \
-                "$TITLE" "$AUTHOR" "$DATE" "$SOURCE" > "$file.tmp"
-
-              # 将原内容追加到新生成的头部后面
-              cat "$file" >> "$file.tmp"
-              mv "$file.tmp" "$file"
-              echo ">>> $file 处理完成。"
-            fi
-          done
-
-          # 2. 重新生成或更新索引 README.md（按发布时间升序排列，按年月分组，仅展示 YYYY-MM-DD）
-          echo ">>> 正在更新 README.md 索引..."
-          python3 - <<'EOF'
-          import re
-          from collections import defaultdict
-          from pathlib import Path
-          from urllib.parse import quote
-
-          articles_dir = Path("articles")
-          date_re = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[ T]+(\d{2}:\d{2})(?::(\d{2}))?)?")
-
-          def strip_quotes(val: str) -> str:
-              val = val.strip()
-              if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-                  return val[1:-1].strip()
-              return val
-
-          def extract_meta(md_path: Path):
-              text = md_path.read_text(encoding="utf-8")
-              lines = text.splitlines()
-              meta_lines = []
-              if lines and lines[0].strip() == "---":
-                  for line in lines[1:]:
-                      if line.strip() == "---":
-                          break
-                      meta_lines.append(line)
-
-              title = ""
-              raw_date = ""
-              for line in meta_lines:
-                  if not title and re.match(r"^title:\s*", line, re.IGNORECASE):
-                      title = strip_quotes(re.sub(r"^title:\s*", "", line, count=1, flags=re.IGNORECASE))
-                  elif not raw_date and re.match(r"^date:\s*", line, re.IGNORECASE):
-                      raw_date = strip_quotes(re.sub(r"^date:\s*", "", line, count=1, flags=re.IGNORECASE))
-
-              if not title:
-                  title = md_path.stem
-              return title, raw_date
-
-          entries = []
-          for md_path in articles_dir.rglob("*.md"):
-              if not md_path.is_file():
-                  continue
-              rel_path = md_path.as_posix()
-              print(f">>> 正在为索引处理文件: {rel_path}")
-              title, raw_date = extract_meta(md_path)
-              m = date_re.match(raw_date)
-              if m:
-                  day = m.group(1)
-                  hhmm = m.group(2) or "00:00"
-                  ss = m.group(3) or "00"
-                  section = day[:7]
-                  disp_date = day
-                  sort_key = (0, day, hhmm, ss, rel_path)
-              else:
-                  section = "未分类"
-                  disp_date = raw_date or "未分类"
-                  sort_key = (1, raw_date, "", "", rel_path)
-              entries.append((sort_key, section, disp_date, title, rel_path))
-
-          entries.sort(key=lambda item: item[0])
-
-          grouped = defaultdict(list)
-          for _, section, disp_date, title, rel_path in entries:
-              grouped[section].append((disp_date, title, rel_path))
-
-          section_keys = sorted(grouped.keys(), key=lambda s: (1, s) if s == "未分类" else (0, s))
-
-          def render_index(ext: str) -> str:
-              out_lines = [
-                  "# 微信公众号文章归档库",
-                  "",
-                  "本项目通过 GitHub Actions 自动抓取并转换微信文章为 Markdown，方便 AI 阅读。",
-                  "",
-                  "## 文章列表",
-              ]
-              for section in section_keys:
-                  out_lines.append("")
-                  out_lines.append(f"### {section}")
-                  for disp_date, title, rel_path in grouped[section]:
-                      target_path = rel_path[:-3] + ext if rel_path.endswith(".md") else rel_path
-                      link_path = quote(target_path, safe="/")
-                      out_lines.append(f"- **{disp_date}** · [{title}]({link_path})")
-              return "\n".join(out_lines) + "\n"
-
-          # README.md 保留 .md 链接供 GitHub 仓库直接浏览
-          Path("README.md").write_text(render_index(".md"), encoding="utf-8")
-          # index.md 使用 .html 链接供 GitHub Pages 首页直接访问（规避 jekyll-relative-links 0.6.1 不解码 %XX 导致不改写后缀的问题）
-          Path("index.md").write_text(render_index(".html"), encoding="utf-8")
-          EOF
-          echo ">>> 索引更新完成。当前 README.md 内容预览："
-          cat README.md
+          echo ">>> 正在处理元数据与索引..."
+          python3 scripts/process_archive.py --process
 
       - name: Commit and Push
-        uses: stefanzweifel/git-auto-commit-action@v5
+        uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with:
           commit_message: "Archive: New WeChat article"
           # 捕获 articles 目录下的所有新增文件（含 Markdown 和图片文件夹）、README.md 与 index.md

@@ -1,0 +1,6 @@
+# Pinned top-level and browser runtime dependencies verified against GitHub Actions run 51929602426.
+wechat-article-to-markdown==0.1.0
+camoufox==0.5.11
+camoucat==0.5.12
+camoucore==0.8.3
+playwright==1.62.0
