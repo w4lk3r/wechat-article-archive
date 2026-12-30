@@ -11,7 +11,7 @@ Archive WeChat official account articles (`https://mp.weixin.qq.com/s...`) into 
 
 - **Repository**: `w4lk3r/wechat-article-archive` (branch: `main`, **public**)
 - **Workflow**: `.github/workflows/wechat_article_archive.yml` (serialized via `concurrency` on `main`)
-- **Workflow input**: `article_url` (required HTTPS WeChat article URL: `https://mp.weixin.qq.com/s/<id>` or `https://mp.weixin.qq.com/s?...`)
+- **Workflow input**: `article_url` (required HTTPS WeChat article URL: `https://mp.weixin.qq.com/s/<id>` or `https://mp.weixin.qq.com/s?...`) and optional `tags` (comma-separated labels)
 - **GitHub Pages**: `https://w4lk3r.github.io/wechat-article-archive/`
 - **Raw README**: `https://raw.githubusercontent.com/w4lk3r/wechat-article-archive/main/README.md`
 
@@ -58,10 +58,16 @@ python3 "<SKILL_DIR>/scripts/archive_article.py" ...
 3. **Concurrency**: Archive **one article at a time**. The workflow enforces serial execution via `concurrency` (`cancel-in-progress: false`), and `archive_article.py` refuses to dispatch while another run is active unless `--allow-concurrent` is explicitly passed.
 4. **Preferred (when `<SKILL_DIR>/scripts/archive_article.py` is available locally)**:
    ```bash
-   python3 "<SKILL_DIR>/scripts/archive_article.py" "<article_url>" --json
+   python3 "<SKILL_DIR>/scripts/archive_article.py" "<article_url>" \
+     --tags "国际象棋,棋局解读" --json
    ```
+   - `--tags` is optional. Pass a comma-separated list when the user provides or confirms the labels.
+   - Tags are normalized by trimming whitespace, removing duplicates while preserving order, and rejecting newlines, NUL bytes, or labels longer than 64 characters.
+   - The labels are stored in the article Markdown YAML front matter as a `tags` array, for example `tags: ["国际象棋", "棋局解读"]`.
+   - Do not silently infer or invent tags from an article title or body. Ask the user for labels when they want tagging, or leave the value as `tags: []`.
+   - Date-based `YYYY-MM` sections in `README.md` and `index.md` remain the only generated grouping. This version does not add front-end tag filtering or search.
    - Uses `GITHUB_TOKEN`/`GH_TOKEN` via GitHub REST API if set, otherwise falls back to an authenticated `gh` CLI.
-   - Dispatches the workflow, waits for completion, inspects the resulting `Archive:` commit, and **verifies that the archived `.md` file's YAML `source` matches the requested URL** before returning `title`, `date`, `source`, `commit_sha`, `github_url`, `raw_url`, `pages_url`, and `run_url`.
+   - Dispatches the workflow, waits for completion, inspects the resulting `Archive:` commit, and **verifies that the archived `.md` file's YAML `source` matches the requested URL** before returning `title`, `date`, `source`, `tags`, `commit_sha`, `github_url`, `raw_url`, `pages_url`, and `run_url`.
    - Useful flags:
      - `--no-wait`: return immediately after dispatch.
      - `--wait-pages`: wait for GitHub Pages' automatic `pages build and deployment` run for the exact `commit_sha` to complete with `conclusion == "success"` AND verify `HTTP 200` on `pages_url`.
@@ -72,12 +78,13 @@ python3 "<SKILL_DIR>/scripts/archive_article.py" ...
      ```bash
      gh workflow run wechat_article_archive.yml \
        --repo w4lk3r/wechat-article-archive \
-       -f article_url="<article_url>"
+       -f article_url="<article_url>" \
+       -f tags="国际象棋,棋局解读"
      ```
      Then poll `gh run list --repo w4lk3r/wechat-article-archive --workflow wechat_article_archive.yml --limit 5` until the new run completes.
    - Or using GitHub REST API (`Authorization: Bearer <TOKEN>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`):
      - Dispatch: `POST https://api.github.com/repos/w4lk3r/wechat-article-archive/actions/workflows/wechat_article_archive.yml/dispatches`
-       with JSON body: `{"ref":"main","inputs":{"article_url":"<article_url>"}}` (expects HTTP `204`).
+       with JSON body: `{"ref":"main","inputs":{"article_url":"<article_url>","tags":"国际象棋,棋局解读"}}` (expects HTTP `204`). Omit `tags` when no labels were supplied.
      - Poll runs: `GET https://api.github.com/repos/w4lk3r/wechat-article-archive/actions/workflows/wechat_article_archive.yml/runs?branch=main&event=workflow_dispatch&per_page=5`
        until `status == "completed"`.
      - If `conclusion != "success"`, report failure with the run's `html_url` and stop.
@@ -85,6 +92,7 @@ python3 "<SKILL_DIR>/scripts/archive_article.py" ...
    - **Meta Muse Custom Connector option**: Create a Custom Connector from `references/muse-github-actions-openapi.json` (raw URL: `https://raw.githubusercontent.com/w4lk3r/wechat-article-archive/main/.agents/skills/wechat-article-archive/references/muse-github-actions-openapi.json`), storing the fine-grained PAT (`Actions: Read and write`) in Muse's secure credential flow.
 6. **Report back concisely**:
    - Article title and publish date (`YYYY-MM-DD`)
+   - Tags, when supplied, exactly as stored in the article front matter
    - GitHub Markdown link (`https://github.com/w4lk3r/wechat-article-archive/blob/main/<url-encoded-path>.md`)
    - GitHub Pages link (`https://w4lk3r.github.io/wechat-article-archive/<url-encoded-path>.html`):
      - If `--wait-pages` confirmed `pages_ready: true`, state that GitHub Pages deployment for that commit succeeded and the page returned HTTP 200.
@@ -100,6 +108,8 @@ No token is needed for reading this public repository:
   python3 "<SKILL_DIR>/scripts/archive_article.py" --list --json
   ```
 - Without the script: fetch `https://raw.githubusercontent.com/w4lk3r/wechat-article-archive/main/README.md` to browse all articles grouped by `YYYY-MM`, then fetch the matching raw `.md` URL when the user wants to read or summarize an already-archived article.
+
+Tags are stored in each article's YAML front matter and are available when reading the raw Markdown file. The generated README and GitHub Pages index continue to use date sections only.
 
 ## Error Handling
 

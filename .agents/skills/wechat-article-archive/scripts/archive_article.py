@@ -48,6 +48,37 @@ def parse_iso_utc(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def normalize_tags(raw_tags: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Normalize comma-separated or list-form tags while preserving order."""
+    if raw_tags is None:
+        return []
+    if isinstance(raw_tags, str):
+        if any(ch in raw_tags for ch in ("\r", "\n", "\x00")):
+            raise ValueError("Tags must not contain newlines or NUL bytes.")
+        values = raw_tags.split(",")
+    elif isinstance(raw_tags, (list, tuple)):
+        values = list(raw_tags)
+    else:
+        raise ValueError("Tags must be a comma-separated string or a list of strings.")
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("Each tag must be a string.")
+        if any(ch in value for ch in ("\r", "\n", "\x00")):
+            raise ValueError("Tags must not contain newlines or NUL bytes.")
+        tag = value.strip()
+        if not tag:
+            continue
+        if len(tag) > 64:
+            raise ValueError("Each tag must be at most 64 characters.")
+        if tag not in seen:
+            normalized.append(tag)
+            seen.add(tag)
+    return normalized
+
+
 def validate_wechat_url(url: str) -> str:
     """Validate and return a normalized HTTPS WeChat official account article URL."""
     if not isinstance(url, str):
@@ -220,11 +251,11 @@ def fetch_raw_text(repo: str, branch: str, rel_path: str) -> str:
         return resp.read().decode("utf-8")
 
 
-def parse_front_matter(md_text: str) -> dict[str, str]:
+def parse_front_matter(md_text: str) -> dict[str, Any]:
     lines = md_text.splitlines()
     if not lines or lines[0].strip() != "---":
         return {}
-    meta: dict[str, str] = {}
+    meta: dict[str, Any] = {}
     for line in lines[1:]:
         if line.strip() == "---":
             break
@@ -232,7 +263,21 @@ def parse_front_matter(md_text: str) -> dict[str, str]:
         if m:
             key = m.group(1).lower()
             if key not in meta:
-                meta[key] = unquote_yaml_scalar(m.group(2))
+                if key == "tags":
+                    raw_tags = m.group(2).strip()
+                    try:
+                        parsed_tags = json.loads(raw_tags)
+                    except json.JSONDecodeError:
+                        parsed_tags = None
+                    if not isinstance(parsed_tags, list):
+                        meta[key] = []
+                    else:
+                        try:
+                            meta[key] = normalize_tags(parsed_tags)
+                        except ValueError:
+                            meta[key] = []
+                else:
+                    meta[key] = unquote_yaml_scalar(m.group(2))
     return meta
 
 
@@ -254,7 +299,7 @@ def find_archived_article(
     auth_mode: str,
     token: str | None,
     expected_url: str | None = None,
-) -> dict[str, str] | None:
+) -> dict[str, Any] | None:
     """Locate the markdown article added/updated by the completed workflow run.
 
     When expected_url is provided, only returns an article whose YAML `source` matches
@@ -304,7 +349,7 @@ def find_archived_article(
             continue
 
         for target_md in candidate_mds:
-            meta: dict[str, str] = {}
+            meta: dict[str, Any] = {}
             try:
                 meta = parse_front_matter(fetch_raw_text(repo, sha, target_md))
             except Exception:
@@ -323,6 +368,7 @@ def find_archived_article(
                 "author": meta.get("author", ""),
                 "date": meta.get("date", ""),
                 "source": source,
+                "tags": normalize_tags(meta.get("tags")),
                 "github_url": f"https://github.com/{repo}/blob/{branch}/{quoted_md}",
                 "raw_url": f"https://raw.githubusercontent.com/{repo}/{branch}/{quoted_md}",
                 "pages_url": f"https://{owner}.github.io/{repo_name}/{quoted_html}",
@@ -461,6 +507,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_archive(args: argparse.Namespace) -> int:
     cleaned_url = validate_wechat_url(args.article_url)
+    tags = normalize_tags(args.tags)
     auth_mode, token = resolve_auth_mode()
 
     previous_runs = list_workflow_runs(
@@ -478,12 +525,16 @@ def cmd_archive(args: argparse.Namespace) -> int:
     previous_ids = {r.get("id") for r in previous_runs if r.get("id") is not None}
     dispatch_time = datetime.now(timezone.utc)
 
+    workflow_inputs = {"article_url": cleaned_url}
+    if tags:
+        workflow_inputs["tags"] = ",".join(tags)
+
     github_api(
         "POST",
         f"/repos/{args.repo}/actions/workflows/{args.workflow}/dispatches",
         auth_mode,
         token,
-        payload={"ref": args.branch, "inputs": {"article_url": cleaned_url}},
+        payload={"ref": args.branch, "inputs": workflow_inputs},
     )
 
     owner, repo_name = args.repo.split("/", 1)
@@ -496,6 +547,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
             "workflow": args.workflow,
             "branch": args.branch,
             "article_url": cleaned_url,
+            "tags": tags,
             "homepage_url": homepage_url,
             "actions_url": f"https://github.com/{args.repo}/actions/workflows/{args.workflow}",
         }
@@ -503,6 +555,8 @@ def cmd_archive(args: argparse.Namespace) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             print(f"Dispatched {args.workflow} for {cleaned_url}")
+            if tags:
+                print(f"Tags:       {', '.join(tags)}")
             print(f"Track progress: {result['actions_url']}")
         return 0
 
@@ -550,6 +604,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
             "run_id": run_id,
             "run_url": run_url,
             "article_url": cleaned_url,
+            "tags": tags,
         }
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -583,6 +638,8 @@ def cmd_archive(args: argparse.Namespace) -> int:
         "conclusion": conclusion,
         "run_id": run_id,
         "run_url": run_url,
+        "article_url": cleaned_url,
+        "tags": article.get("tags", []) if article else [],
         "homepage_url": homepage_url,
         "article": article,
         "pages_ready": pages_ready,
@@ -596,6 +653,8 @@ def cmd_archive(args: argparse.Namespace) -> int:
             print(f"Title:      {article['title']}")
             if article["date"]:
                 print(f"Date:       {article['date']}")
+            if article.get("tags"):
+                print(f"Tags:       {', '.join(article['tags'])}")
             print(f"Pages URL:  {article['pages_url']}")
             print(f"GitHub URL: {article['github_url']}")
             print(f"Raw MD URL: {article['raw_url']}")
@@ -635,6 +694,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", default=os.environ.get("WECHAT_ARCHIVE_REPO", DEFAULT_REPO))
     parser.add_argument("--workflow", default=os.environ.get("WECHAT_ARCHIVE_WORKFLOW", DEFAULT_WORKFLOW))
     parser.add_argument("--branch", default=os.environ.get("WECHAT_ARCHIVE_BRANCH", DEFAULT_BRANCH))
+    parser.add_argument(
+        "--tags",
+        default="",
+        help="Comma-separated tags to store with the archived article",
+    )
     parser.add_argument("--timeout", type=int, default=300, help="Max seconds to wait for workflow completion")
     parser.add_argument("--no-wait", action="store_true", help="Return immediately after dispatching workflow")
     parser.add_argument(

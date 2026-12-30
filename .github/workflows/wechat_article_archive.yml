@@ -7,6 +7,11 @@ on:
         description: '微信公众号文章 URL'
         required: true
         type: string
+      tags:
+        description: '文章标签，使用英文逗号分隔，可选'
+        required: false
+        default: ''
+        type: string
 
 # 必须赋予权限，否则 Action 无法将生成的 Markdown 推送到你的仓库
 permissions:
@@ -73,6 +78,8 @@ jobs:
           fi
 
       - name: Process Metadata and Update Index
+        env:
+          ARTICLE_TAGS: ${{ inputs.tags }}
         run: |
           echo ">>> 正在处理元数据与索引..."
           python3 scripts/process_archive.py --process

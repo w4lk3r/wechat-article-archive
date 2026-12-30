@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -112,6 +114,99 @@ class UrlValidationTests(unittest.TestCase):
 
 
 class MetadataAndIndexTests(unittest.TestCase):
+    def test_normalize_tags_trims_deduplicates_and_rejects_unsafe_values(self):
+        expected = ["国际象棋", "棋局解读", "AI"]
+        self.assertEqual(
+            process_archive.normalize_tags(" 国际象棋,棋局解读, 国际象棋 ,, AI "),
+            expected,
+        )
+        self.assertEqual(archive_article.normalize_tags(expected), expected)
+        self.assertEqual(process_archive.normalize_tags(None), [])
+
+        for bad in ("a\nb", "a\x00b"):
+            with self.subTest(value=repr(bad)):
+                with self.assertRaises(ValueError):
+                    process_archive.normalize_tags(bad)
+                with self.assertRaises(ValueError):
+                    archive_article.normalize_tags(bad)
+
+        for bad in (["a\nb"], ["a\x00b"]):
+            with self.subTest(value=repr(bad)):
+                with self.assertRaises(ValueError):
+                    process_archive.normalize_tags(bad)
+                with self.assertRaises(ValueError):
+                    archive_article.normalize_tags(bad)
+
+        with self.assertRaises(ValueError):
+            process_archive.normalize_tags("x" * 65)
+
+    def test_tags_are_written_as_yaml_array_and_read_back(self):
+        body = (
+            "# Tagged article\n\n"
+            "> 公众号: Example\n"
+            "> 发布时间: 2026-12-30 10:20:30\n"
+            "> 原文链接: https://mp.weixin.qq.com/s/tagged123\n\n"
+            "正文。\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            art_dir = root / "articles" / "Tagged article"
+            art_dir.mkdir(parents=True)
+            md_path = art_dir / "Tagged article.md"
+            md_path.write_text(body, encoding="utf-8")
+
+            process_archive.process_archive(root, tags=["国际象棋", "棋局解读", "国际象棋"])
+
+            written = md_path.read_text(encoding="utf-8")
+            self.assertIn('tags: ["国际象棋", "棋局解读"]', written)
+            self.assertEqual(
+                process_archive.parse_front_matter(written)["tags"],
+                ["国际象棋", "棋局解读"],
+            )
+            self.assertEqual(
+                archive_article.parse_front_matter(written)["tags"],
+                ["国际象棋", "棋局解读"],
+            )
+
+    def test_new_article_without_tags_gets_empty_array(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            art_dir = root / "articles" / "Unt tagged"
+            art_dir.mkdir(parents=True)
+            md_path = art_dir / "Unt tagged.md"
+            md_path.write_text("# Untagged\n\nBody\n", encoding="utf-8")
+
+            process_archive.process_archive(root)
+
+            written = md_path.read_text(encoding="utf-8")
+            self.assertIn("tags: []", written)
+            self.assertEqual(process_archive.parse_front_matter(written)["tags"], [])
+
+    def test_malformed_tags_front_matter_falls_back_to_empty_array(self):
+        malformed_values = ["null", "false", '"国际象棋"', "[2026]", "[invalid"]
+        for raw_tags in malformed_values:
+            text = f'---\ntags: {raw_tags}\nsource: "ok"\n---\n'
+            with self.subTest(raw_tags=raw_tags):
+                self.assertEqual(process_archive.parse_front_matter(text)["tags"], [])
+                self.assertEqual(archive_article.parse_front_matter(text)["tags"], [])
+
+    def test_process_cli_reads_article_tags_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            art_dir = root / "articles" / "CLI tagged"
+            art_dir.mkdir(parents=True)
+            md_path = art_dir / "CLI tagged.md"
+            md_path.write_text("# CLI tagged\n\nBody\n", encoding="utf-8")
+
+            with mock.patch.dict("os.environ", {"ARTICLE_TAGS": "国际象棋, 国际象棋"}, clear=False):
+                self.assertEqual(process_archive.main(["--process", "--root", str(root)]), 0)
+
+            self.assertEqual(
+                process_archive.parse_front_matter(md_path.read_text(encoding="utf-8"))["tags"],
+                ["国际象棋"],
+            )
+
     def test_yaml_front_matter_escaping_and_roundtrip(self):
         tricky_title = 'AI "Agent" [v2] *bold* _under_ `code` | <tag> \\ path: --- #comment'
         tricky_author = 'Author "A" \\ B: #1'
@@ -142,6 +237,7 @@ class MetadataAndIndexTests(unittest.TestCase):
             self.assertEqual(parsed["author"], tricky_author)
             self.assertEqual(parsed["date"], "2026-12-06 20:28:20")
             self.assertEqual(parsed["source"], "https://mp.weixin.qq.com/s/qSCxOe4FJ2IiiGYjus2Pig")
+            self.assertEqual(parsed["tags"], [])
 
             # Verify idempotency: running inject_front_matter again does nothing.
             self.assertFalse(process_archive.inject_front_matter(sanitized_md))
@@ -319,6 +415,81 @@ class ConcurrencyAndPagesTests(unittest.TestCase):
                 archive_article.cmd_archive(args)
             self.assertIn("currently active", str(ctx.exception))
 
+    def test_cmd_archive_dispatches_normalized_tags(self):
+        parser = archive_article.build_parser()
+        args = parser.parse_args(
+            [
+                "https://mp.weixin.qq.com/s/vQZ-0uBka9SjqnryKXyYWg",
+                "--tags",
+                " 国际象棋,棋局解读, 国际象棋 ",
+                "--no-wait",
+                "--json",
+            ]
+        )
+
+        with (
+            mock.patch.object(archive_article, "resolve_auth_mode", return_value=("token", "tok")),
+            mock.patch.object(archive_article, "list_workflow_runs", return_value=[]),
+            mock.patch.object(archive_article, "github_api", return_value=(204, None)) as mock_api,
+        ):
+            self.assertEqual(archive_article.cmd_archive(args), 0)
+
+        post_call = mock_api.call_args
+        self.assertEqual(post_call.args[0], "POST")
+        self.assertEqual(
+            post_call.kwargs["payload"]["inputs"],
+            {
+                "article_url": "https://mp.weixin.qq.com/s/vQZ-0uBka9SjqnryKXyYWg",
+                "tags": "国际象棋,棋局解读",
+            },
+        )
+
+    def test_success_json_uses_tags_from_archived_front_matter(self):
+        parser = archive_article.build_parser()
+        args = parser.parse_args(
+            [
+                "https://mp.weixin.qq.com/s/vQZ-0uBka9SjqnryKXyYWg",
+                "--tags",
+                "请求标签",
+                "--json",
+                "--timeout",
+                "5",
+            ]
+        )
+        run = {
+            "id": 123,
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "html_url": "https://github.com/runs/123",
+        }
+        article = {
+            "title": "Archived",
+            "date": "2026-12-30",
+            "source": "https://mp.weixin.qq.com/s/vQZ-0uBka9SjqnryKXyYWg",
+            "tags": ["实际标签"],
+            "commit_sha": "abc123",
+            "path": "articles/Archived/Archived.md",
+            "github_url": "https://github.com/article",
+            "raw_url": "https://raw.githubusercontent.com/article",
+            "pages_url": "https://w4lk3r.github.io/article.html",
+        }
+
+        with (
+            mock.patch.object(archive_article, "resolve_auth_mode", return_value=("token", "tok")),
+            mock.patch.object(archive_article, "list_workflow_runs", side_effect=[[], [run]]),
+            mock.patch.object(archive_article, "github_api", return_value=(204, None)),
+            mock.patch.object(archive_article, "find_archived_article", return_value=article),
+            mock.patch.object(archive_article.time, "sleep"),
+        ):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(archive_article.cmd_archive(args), 0)
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["tags"], ["实际标签"])
+        self.assertEqual(result["article"]["tags"], ["实际标签"])
+
     def test_wait_for_pages_deployment_checks_commit_run_and_http_status(self):
         # Case 1: Pages build for commit_sha failed -> must return ready=False even without trusting stale 200.
         failed_runs = {
@@ -404,6 +575,34 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("articles/", file_pattern)
         self.assertIn("README.md", file_pattern)
         self.assertIn("index.md", file_pattern)
+
+        # Ruby Psych/YAML 1.1 parses the unquoted workflow key `on` as boolean true.
+        workflow_triggers = wf.get("on") or wf.get(True) or wf.get("true")
+        self.assertIsNotNone(workflow_triggers)
+        dispatch_inputs = workflow_triggers["workflow_dispatch"]["inputs"]
+        self.assertIn("tags", dispatch_inputs)
+        self.assertFalse(dispatch_inputs["tags"]["required"])
+        metadata_step = next(s for s in steps if s.get("name") == "Process Metadata and Update Index")
+        self.assertEqual(metadata_step["env"]["ARTICLE_TAGS"], "${{ inputs.tags }}")
+
+    def test_openapi_exposes_optional_tags_input(self):
+        spec = json.loads(OPENAPI_SPEC.read_text(encoding="utf-8"))
+        inputs = spec["paths"][
+            "/repos/w4lk3r/wechat-article-archive/actions/workflows/wechat_article_archive.yml/dispatches"
+        ]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["inputs"][
+            "properties"
+        ]
+        self.assertEqual(inputs["tags"]["type"], "string")
+        self.assertEqual(inputs["tags"]["default"], "")
+        self.assertIsNotNone(re.fullmatch(inputs["tags"]["pattern"], "国际象棋,棋局解读"))
+        self.assertIsNotNone(re.fullmatch(inputs["tags"]["pattern"], "x" * 1024))
+        self.assertIsNone(re.fullmatch(inputs["tags"]["pattern"], "国际象棋\n棋局解读"))
+
+    def test_existing_chess_article_has_explicit_tag(self):
+        chess_files = list((REPO_ROOT / "articles").glob("国际象棋*/*.md"))
+        self.assertEqual(len(chess_files), 1)
+        meta = process_archive.parse_front_matter(chess_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(meta["tags"], ["国际象棋"])
 
 
 if __name__ == "__main__":

@@ -66,6 +66,37 @@ def yaml_quote(value: str) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
+def normalize_tags(raw_tags: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Normalize comma-separated or list-form tags while preserving order."""
+    if raw_tags is None:
+        return []
+    if isinstance(raw_tags, str):
+        if any(ch in raw_tags for ch in ("\r", "\n", "\x00")):
+            raise ValueError("Tags must not contain newlines or NUL bytes.")
+        values = raw_tags.split(",")
+    elif isinstance(raw_tags, (list, tuple)):
+        values = list(raw_tags)
+    else:
+        raise ValueError("Tags must be a comma-separated string or a list of strings.")
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("Each tag must be a string.")
+        if any(ch in value for ch in ("\r", "\n", "\x00")):
+            raise ValueError("Tags must not contain newlines or NUL bytes.")
+        tag = value.strip()
+        if not tag:
+            continue
+        if len(tag) > 64:
+            raise ValueError("Each tag must be at most 64 characters.")
+        if tag not in seen:
+            normalized.append(tag)
+            seen.add(tag)
+    return normalized
+
+
 def unquote_yaml_scalar(raw_val: str) -> str:
     """Decode a single-line YAML scalar (supports JSON/YAML double quotes and YAML single quotes)."""
     val = raw_val.strip()
@@ -144,7 +175,7 @@ def extract_body_metadata(body_text: str, fallback_title: str) -> dict[str, str]
     }
 
 
-def format_front_matter(meta: dict[str, str]) -> str:
+def format_front_matter(meta: dict[str, object]) -> str:
     """Render safe YAML front matter block for an archived article."""
     lines = [
         "---",
@@ -152,6 +183,7 @@ def format_front_matter(meta: dict[str, str]) -> str:
         f"author: {yaml_quote(meta.get('author', ''))}",
         f"date: {yaml_quote(meta.get('date', ''))}",
         f"source: {yaml_quote(meta.get('source', ''))}",
+        f"tags: {json.dumps(normalize_tags(meta.get('tags')), ensure_ascii=False)}",
         "---",
         "",
         "",
@@ -159,7 +191,7 @@ def format_front_matter(meta: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def inject_front_matter(md_path: Path) -> bool:
+def inject_front_matter(md_path: Path, tags: list[str] | None = None) -> bool:
     """Inject YAML front matter into a Markdown file if not already present."""
     text = md_path.read_text(encoding="utf-8")
     first_line = text.splitlines()[0].strip() if text else ""
@@ -167,6 +199,7 @@ def inject_front_matter(md_path: Path) -> bool:
         return False
 
     meta = extract_body_metadata(text, fallback_title=md_path.stem)
+    meta["tags"] = normalize_tags(tags)
     updated = format_front_matter(meta) + text
 
     fd, tmp_name = tempfile.mkstemp(prefix=f".{md_path.name}.", suffix=".tmp", dir=md_path.parent)
@@ -181,12 +214,12 @@ def inject_front_matter(md_path: Path) -> bool:
     return True
 
 
-def parse_front_matter(text: str) -> dict[str, str]:
+def parse_front_matter(text: str) -> dict[str, object]:
     """Parse leading YAML front matter fields from an archived Markdown article."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return {}
-    meta: dict[str, str] = {}
+    meta: dict[str, object] = {}
     for line in lines[1:]:
         if line.strip() == "---":
             break
@@ -194,7 +227,21 @@ def parse_front_matter(text: str) -> dict[str, str]:
         if m:
             key = m.group(1).lower()
             if key not in meta:
-                meta[key] = unquote_yaml_scalar(m.group(2))
+                if key == "tags":
+                    raw_tags = m.group(2).strip()
+                    try:
+                        parsed_tags = json.loads(raw_tags)
+                    except json.JSONDecodeError:
+                        parsed_tags = None
+                    if not isinstance(parsed_tags, list):
+                        meta[key] = []
+                    else:
+                        try:
+                            meta[key] = normalize_tags(parsed_tags)
+                        except ValueError:
+                            meta[key] = []
+                else:
+                    meta[key] = unquote_yaml_scalar(m.group(2))
     return meta
 
 
@@ -261,7 +308,7 @@ def build_index_content(articles_dir: Path, ext: str) -> str:
     return "\n".join(out_lines) + "\n"
 
 
-def process_archive(repo_root: Path) -> None:
+def process_archive(repo_root: Path, tags: list[str] | None = None) -> None:
     """Run path sanitization, YAML front-matter injection, and index regeneration."""
     articles_dir = repo_root / "articles"
     articles_dir.mkdir(parents=True, exist_ok=True)
@@ -274,7 +321,7 @@ def process_archive(repo_root: Path) -> None:
             continue
         rel = md_path.relative_to(repo_root).as_posix()
         print(f">>> 正在处理文件: {rel}")
-        if inject_front_matter(md_path):
+        if inject_front_matter(md_path, tags=tags):
             print(f">>> 已为 {rel} 注入 YAML Front Matter。")
 
     cwd = os.getcwd()
@@ -306,6 +353,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Sanitize article paths, inject YAML front matter, and regenerate README.md and index.md.",
     )
     parser.add_argument(
+        "--tags",
+        default=None,
+        help="Comma-separated tags to store in newly injected article front matter (or ARTICLE_TAGS).",
+    )
+    parser.add_argument(
         "--root",
         type=Path,
         default=Path("."),
@@ -323,7 +375,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Validated WeChat article URL: {cleaned}")
         return 0
 
-    process_archive(args.root.resolve())
+    raw_tags = args.tags if args.tags is not None else os.environ.get("ARTICLE_TAGS", "")
+    process_archive(args.root.resolve(), tags=normalize_tags(raw_tags))
     return 0
 
 
