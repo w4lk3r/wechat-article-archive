@@ -114,10 +114,7 @@ def unquote_yaml_scalar(raw_val: str) -> str:
 
 
 def sanitize_article_paths(articles_dir: Path) -> list[tuple[Path, Path]]:
-    """Replace ASCII parentheses with full-width parentheses in article directory/file names.
-
-    Prevents GitHub Pages (Jekyll/Kramdown) from misparsing image paths containing '(' or ')'.
-    """
+    """Normalize article paths before indexing without changing display titles."""
     renamed: list[tuple[Path, Path]] = []
     if not articles_dir.exists():
         return renamed
@@ -126,12 +123,21 @@ def sanitize_article_paths(articles_dir: Path) -> list[tuple[Path, Path]]:
         base = Path(current_root)
         for name in files + dirs:
             new_name = name.replace("(", "（").replace(")", "）")
+            # Jekyll rewrites "./" and ".." in URLs, including "Title./Title..html".
+            is_dir = name in dirs
+            if (is_dir and base == articles_dir) or (not is_dir and name.endswith(".md")):
+                title = new_name if is_dir else new_name[:-3]
+                title = re.sub(r"[.\s]+\Z", "", title)
+                if not title:
+                    raise ValueError(f"Empty article name after normalization: {base / name}")
+                new_name = title if is_dir else f"{title}.md"
             if new_name != name:
                 src = base / name
                 dst = base / new_name
-                if not dst.exists():
-                    src.rename(dst)
-                    renamed.append((src, dst))
+                if dst.exists():
+                    raise FileExistsError(f"Cannot rename {src}: {dst} already exists")
+                src.rename(dst)
+                renamed.append((src, dst))
     return renamed
 
 
@@ -314,7 +320,7 @@ def process_archive(repo_root: Path, tags: list[str] | None = None) -> None:
     articles_dir.mkdir(parents=True, exist_ok=True)
 
     for src, dst in sanitize_article_paths(articles_dir):
-        print(f">>> 规范化路径括号: {src} -> {dst}")
+        print(f">>> 规范化归档路径: {src} -> {dst}")
 
     for md_path in sorted(articles_dir.rglob("*.md")):
         if not md_path.is_file():

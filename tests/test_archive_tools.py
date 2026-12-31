@@ -207,6 +207,19 @@ class MetadataAndIndexTests(unittest.TestCase):
                 ["国际象棋"],
             )
 
+    def test_article_paths_trim_trailing_periods_and_spaces_before_indexing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "articles" / "Lesson 1.2. . "
+            folder.mkdir(parents=True)
+            (folder / "Lesson 1.2..md").write_text("# Lesson 1.2.\n", encoding="utf-8")
+            process_archive.process_archive(root)
+            path = "articles/Lesson%201.2/Lesson%201.2"
+            self.assertTrue((folder.parent / "Lesson 1.2" / "Lesson 1.2.md").is_file())
+            for index, ext in (("README.md", ".md"), ("index.md", ".html")):
+                self.assertIn(f"[Lesson 1.2.]({path}{ext})", (root / index).read_text(encoding="utf-8"))
+            self.assertEqual(process_archive.sanitize_article_paths(folder.parent), [])
+
     def test_yaml_front_matter_escaping_and_roundtrip(self):
         tricky_title = 'AI "Agent" [v2] *bold* _under_ `code` | <tag> \\ path: --- #comment'
         tricky_author = 'Author "A" \\ B: #1'
@@ -599,7 +612,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIsNone(re.fullmatch(inputs["tags"]["pattern"], "国际象棋\n棋局解读"))
 
     def test_existing_chess_article_has_explicit_tag(self):
-        chess_files = list((REPO_ROOT / "articles").glob("国际象棋*/*.md"))
+        chess_files = list((REPO_ROOT / "articles").glob("国际象棋英文原版书解读：《构建你的棋局》（25）*/*.md"))
         self.assertEqual(len(chess_files), 1)
         meta = process_archive.parse_front_matter(chess_files[0].read_text(encoding="utf-8"))
         self.assertEqual(meta["tags"], ["国际象棋"])
